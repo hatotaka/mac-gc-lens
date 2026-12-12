@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mac GC Lens</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css">
+<script src="/i18n.js" defer></script><script src="/app.js" defer></script>
+</head>
+<body>
+<header class="header">
+ <div class="brand"><span class="drive-icon" aria-hidden="true">▤</span><div><strong>Mac GC Lens</strong><span data-i18n="subtitle">Internal SSDs on this Mac</span></div></div>
+ <div class="header-right"><label class="language-select"><span data-i18n="language">Language</span><select id="language" data-i18n-aria-label="language"><option value="en">English</option><option value="ja">日本語</option></select></label><span class="local"><i></i><span data-i18n="local">Running locally</span></span><button id="scan" class="primary" data-i18n="start">Start scan</button><button id="stop" class="danger" data-i18n="stop" hidden>Stop scan</button></div>
+</header>
+<main>
+ <p id="language-note" class="muted" role="status" hidden></p>
+ <div class="intro">
+  <h1 data-i18n="headline">Storage breakdown</h1>
+  <span class="scope" data-i18n="scope">Internal SSDs only</span>
+ </div>
+ <div id="alert" class="alert" role="alert" hidden></div>
+ <section class="cards" data-i18n-aria-label="overview">
+  <article><span><span data-i18n="used">SSD space used</span><small data-i18n="containers">APFS container total</small></span><strong id="used">—</strong><div class="meter"><i id="used-meter"></i></div><small id="capacity" data-i18n="capacity.before">Disk information appears when scanning starts.</small></article>
+  <article><span><span data-i18n="scanned">Files and folders measured</span><small data-i18n="allocated">Allocated size</small></span><strong id="scanned">—</strong><small id="count" data-i18n="before">Not scanned</small></article>
+  <article><span><span data-i18n="free">SSD free space</span><small data-i18n="containers">APFS container total</small></span><strong id="free">—</strong><small data-i18n="discrepancy">Shared blocks and other storage can make these totals differ.</small></article>
+ </section>
+ <section class="progress-box" data-i18n-aria-label="progress">
+  <div class="progress-top"><span><i id="status-dot" class="status-dot"></i><strong id="status" data-i18n="state.idle">Waiting to scan</strong></span><span id="elapsed" class="muted"></span></div>
+  <div id="current" class="current" data-i18n="current.idle">Start a scan to see your storage breakdown.</div>
+  <div id="wait-warning" class="wait-warning" role="status" hidden></div>
+  <dl id="activity-details" class="activity-details" hidden><dt data-i18n="activity.operation">Operation in progress</dt><dd id="operation"></dd><dt data-i18n="activity.time">Time in this operation</dt><dd id="operation-time"></dd><dt data-i18n="activity.last">Last operation to return</dt><dd id="last-operation"></dd><dt data-i18n="activity.notification">Scanner notification</dt><dd id="notification-time"></dd></dl>
+  <div class="progress-track" id="progress-track" hidden><i></i></div>
+ </section>
+ <nav id="crumbs" class="crumbs" data-i18n-aria-label="crumbs"></nav>
+ <section class="explorer">
+  <div class="explorer-head"><div><p class="eyebrow" data-i18n="eyebrow.explorer">FOLDER EXPLORER</p><h2 id="folder-name" data-i18n="root">Internal SSDs</h2><button id="copy" class="path-button" data-i18n-title="copy" hidden></button></div><div class="explorer-controls"><button id="up" data-i18n="up" hidden>↑ Parent folder</button><label class="select-label"><span data-i18n="metric">Size to display</span><select id="metric"><option value="allocated" data-i18n="allocated">Allocated size</option><option value="logical" data-i18n="logical">Logical size</option></select></label></div></div>
+  <div id="node-note" class="node-note" hidden></div>
+  <div class="map-caption"><span><span data-i18n="map">Space map</span><small data-i18n="map.hint">Area is proportional to the selected size</small></span><strong id="folder-size">—</strong></div>
+  <div id="map" class="treemap" data-i18n-aria-label="map.accessible"><div class="empty" data-i18n="map.empty">The map appears after scanning starts.</div></div>
+  <div id="file-detail" class="file-detail" hidden></div>
+  <div class="list-head"><h3><span data-i18n="list">Items by size</span><span id="item-count"></span></h3><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" data-i18n-placeholder="search" data-i18n-aria-label="search"></label></div>
+  <div class="table-wrap"><table><thead><tr><th data-i18n="name">Name</th><th data-i18n="size">Size</th><th data-i18n="share">Share of this folder</th><th data-i18n="state">Status</th></tr></thead><tbody id="rows"></tbody></table></div>
+  <div class="pagination"><span id="page-info" class="muted"></span><div><button id="prev" data-i18n="prev" disabled>← Previous 100</button><button id="next" data-i18n="next" disabled>Next 100 →</button></div></div>
+ </section>
+ <section class="details accounting"><h2 data-i18n="accounting.title"></h2><p class="muted" data-i18n="accounting.hint"></p><p id="accounting-scope" class="muted"></p><div id="container-accounting"></div><div class="table-wrap"><table><thead><tr><th data-i18n="accounting.volume"></th><th data-i18n="accounting.used"></th><th data-i18n="accounting.files"></th><th data-i18n="accounting.gap"></th><th data-i18n="state"></th></tr></thead><tbody id="volume-accounting"></tbody></table></div><p class="muted" data-i18n="accounting.gapHint"></p><h3 data-i18n="accounting.snapshots"></h3><p class="muted" data-i18n="accounting.snapshotHint"></p><div id="snapshot-accounting"></div><p class="muted" data-i18n="accounting.snapshotHelp"></p></section>
+ <details id="issues-panel" class="details"><summary><span data-i18n="issues">Locations that could not be measured</span><span id="issue-count">0</span></summary><p class="muted" data-i18n="issues.hint"></p><div id="issues"></div><button id="more-issues" data-i18n="issues.more" hidden>Show another 100</button></details>
+ <details class="details"><summary data-i18n="explanation">Scope and size accounting</summary><ul>
+  <li data-i18n="explain.scope"></li><li data-i18n="explain.data"></li><li data-i18n="explain.size"></li><li data-i18n="explain.apfs"></li><li data-i18n="explain.links"></li><li data-i18n="explain.permissions"></li><li data-i18n="explain.map"></li><li data-i18n="explain.storage"></li>
+ </ul><div id="notices"></div><p class="muted" data-i18n="explain.readonly"></p></details>
+ <footer>Mac GC Lens <span data-i18n="footer">READ-ONLY · LOCALHOST</span></footer>
+</main>
+</body>
+</html>
