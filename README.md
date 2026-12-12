@@ -50,6 +50,10 @@ Without `-port`, the application selects an available port. `-no-auth` skips ini
 - Filter names in the current folder and page through 100 items at a time. The space map shows the largest 80 items plus a combined remainder.
 - Switch **English / 日本語** at any time. The initial language follows the browser’s Japanese preference, otherwise English. Only the language preference is saved in browser storage.
 
+Choose **Size to display → Private size** to rank folders and files by the sum of their non-shared file storage. APFS clones can show bytes under **Allocated size** and zero under **Private size**. Unknown values are marked, and folder totals include only measured values. A single hard link cannot free the linked file's data. Shared space can become free when all remaining references are removed, so a folder's total can differ from the space recovered by removing it.
+
+When macOS supplies the APFS clone reference count, file details show it and link to other scanned paths sharing the same data. Multiple hard links to one file can appear as separate paths but share a single reference in that count. The count can also include references outside the scanned paths. Ordinary copies stored independently are outside the APFS clone count.
+
 ## Physical usage and file accounting
 
 The SSD accounting section shows OS-reported usage for each APFS container and volume, including snapshots and unmounted volumes. Compare each volume with its measured files, scan state and unreadable locations. Capacity information is measured before the file scan; its timestamp appears in the UI.

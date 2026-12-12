@@ -12,18 +12,21 @@ import (
 )
 
 type Node struct {
-	ID        uint32   `json:"id"`
-	Parent    uint32   `json:"parent"`
-	Name      string   `json:"name"`
-	Path      string   `json:"path,omitempty"`
-	Kind      string   `json:"kind"`
-	Allocated int64    `json:"allocated"`
-	Logical   int64    `json:"logical"`
-	State     string   `json:"state"`
-	Note      string   `json:"note,omitempty"`
-	Detail    string   `json:"detail,omitempty"`
-	Issues    int64    `json:"issues"`
-	Children  []uint32 `json:"-"`
+	ID             uint32   `json:"id"`
+	Parent         uint32   `json:"parent"`
+	Name           string   `json:"name"`
+	Path           string   `json:"path,omitempty"`
+	Kind           string   `json:"kind"`
+	Allocated      int64    `json:"allocated"`
+	Logical        int64    `json:"logical"`
+	PrivateBytes   int64    `json:"private"`
+	PrivateMissing int64    `json:"privateMissing,omitempty"`
+	CloneRefs      uint32   `json:"cloneRefs,omitempty"`
+	State          string   `json:"state"`
+	Note           string   `json:"note,omitempty"`
+	Detail         string   `json:"detail,omitempty"`
+	Issues         int64    `json:"issues"`
+	Children       []uint32 `json:"-"`
 }
 type Event struct {
 	Type     string      `json:"type"`
@@ -35,22 +38,28 @@ type Event struct {
 	Current  string      `json:"current,omitempty"`
 	Message  string      `json:"message,omitempty"`
 	Activity *Activity   `json:"activity,omitempty"`
+	Clone    *cloneKey   `json:"clone,omitempty"`
+}
+type cloneKey struct {
+	Device int32
+	ID     uint64
 }
 type inode struct {
 	dev int32
 	ino uint64
 }
 type scanner struct {
-	ctx       context.Context
-	emit      func(Event) error
-	mounts    map[string]bool
-	seen      map[inode]bool
-	next      uint32
-	count     uint64
-	bytes     int64
-	observer  *scanObserver
-	failure   error
-	volumeIDs map[string]uint32
+	ctx        context.Context
+	emit       func(Event) error
+	mounts     map[string]bool
+	seen       map[inode]bool
+	next       uint32
+	count      uint64
+	bytes      int64
+	observer   *scanObserver
+	failure    error
+	volumeIDs  map[string]uint32
+	attributes fileAttributeReader
 }
 
 func newScanner(ctx context.Context, mounts map[string]bool, emit func(Event) error, observer *scanObserver) *scanner {
@@ -63,6 +72,9 @@ func (s *scanner) send(e Event) {
 }
 func (s *scanner) stopped() bool { return s.ctx.Err() != nil || s.failure != nil }
 func (s *scanner) add(n Node) Node {
+	return s.addNode(n, nil)
+}
+func (s *scanner) addNode(n Node, clone *cloneKey) Node {
 	if n.ID != 0 {
 		s.bytes += n.Allocated
 		s.send(Event{Type: "update", Node: &n})
@@ -73,11 +85,11 @@ func (s *scanner) add(n Node) Node {
 	s.next++
 	s.count++
 	s.bytes += n.Allocated
-	s.send(Event{Type: "add", Node: &n})
+	s.send(Event{Type: "add", Node: &n, Clone: clone})
 	s.observer.counts(s.count, s.bytes)
 	return n
 }
-func (s *scanner) walk(parent uint32, dir *os.Root, name, path string, dev int32, volume bool) Node {
+func (s *scanner) walk(parent uint32, dir *os.Root, dirFD uintptr, name, path string, dev int32, volume bool) Node {
 	n := Node{Parent: parent, Name: name, Kind: "file", State: "done"}
 	if volume {
 		n.Path = path
@@ -97,6 +109,7 @@ func (s *scanner) walk(parent uint32, dir *os.Root, name, path string, dev int32
 		n.State = "partial"
 		n.Note, n.Detail = noteError(err)
 		n.Issues = 1
+		n.PrivateMissing = 1
 		return s.add(n)
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
@@ -104,6 +117,7 @@ func (s *scanner) walk(parent uint32, dir *os.Root, name, path string, dev int32
 		n.State = "partial"
 		n.Note = "metadata-unavailable"
 		n.Issues = 1
+		n.PrivateMissing = 1
 		return s.add(n)
 	}
 	if info.IsDir() {
@@ -129,6 +143,24 @@ func (s *scanner) walk(parent uint32, dir *os.Root, name, path string, dev int32
 		} else {
 			s.seen[k] = true
 		}
+	}
+	if info.Mode().IsRegular() && !volume {
+		s.observer.begin("private-attributes", path)
+		attrs := s.attributes.read(dirFD, name, st.Ino, queryFileAttributes)
+		s.observer.end()
+		n.CloneRefs = attrs.cloneRefs
+		if st.Nlink <= 1 {
+			if attrs.privateKnown {
+				n.PrivateBytes = attrs.privateBytes
+			} else {
+				n.PrivateMissing = 1
+			}
+		}
+		// A single path to a multiply linked inode cannot release its payload.
+		if attrs.cloneRefs > 1 && attrs.cloneID != 0 {
+			return s.addNode(n, &cloneKey{Device: st.Dev, ID: attrs.cloneID})
+		}
+		return s.add(n)
 	}
 	if !info.IsDir() {
 		if !info.Mode().IsRegular() && n.Kind != "link" {
@@ -165,6 +197,7 @@ func (s *scanner) walk(parent uint32, dir *os.Root, name, path string, dev int32
 		n.State = "partial"
 		n.Note, n.Detail = noteError(err)
 		n.Issues++
+		n.PrivateMissing++
 		s.send(Event{Type: "update", Node: &n})
 		return n
 	}
@@ -176,11 +209,13 @@ func (s *scanner) walk(parent uint32, dir *os.Root, name, path string, dev int32
 		n.State = "partial"
 		n.Note, n.Detail = noteError(err)
 		n.Issues++
+		n.PrivateMissing++
 		s.send(Event{Type: "update", Node: &n})
 		return n
 	}
 	defer func() { s.observer.begin("close-dir", path); f.Close(); s.observer.end() }()
 	n.State = "done"
+	childDirFD := f.Fd()
 	for !s.stopped() {
 		s.observer.begin("read-dir", path)
 		entries, e := f.ReadDir(256)
@@ -191,9 +226,11 @@ func (s *scanner) walk(parent uint32, dir *os.Root, name, path string, dev int32
 			if s.stopped() {
 				break
 			}
-			child := s.walk(n.ID, sub, entry.Name(), filepath.Join(path, entry.Name()), dev, false)
+			child := s.walk(n.ID, sub, childDirFD, entry.Name(), filepath.Join(path, entry.Name()), dev, false)
 			n.Allocated += child.Allocated
 			n.Logical += child.Logical
+			n.PrivateBytes += child.PrivateBytes
+			n.PrivateMissing += child.PrivateMissing
 			n.Issues += child.Issues
 		}
 		if e == io.EOF {
@@ -201,6 +238,7 @@ func (s *scanner) walk(parent uint32, dir *os.Root, name, path string, dev int32
 		}
 		if e != nil {
 			n.Issues++
+			n.PrivateMissing++
 			n.Note, n.Detail = noteError(e)
 			break
 		}
@@ -234,7 +272,7 @@ func scanTargetsObserved(ctx context.Context, report DiskReport, emit func(Event
 			break
 		}
 		started[t.Path] = true
-		s.walk(0, nil, t.Name, t.Path, t.Dev, true)
+		s.walk(0, nil, 0, t.Name, t.Path, t.Dev, true)
 	}
 	if s.stopped() {
 		for _, t := range report.Targets {

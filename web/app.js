@@ -1,7 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const token = location.hash.slice(1);
-const ui = { id: 0, offset: 0, metric: 'allocated', q: '', data: null, runID: null, status: null, request: 0, issueOffset: 0, busy: false, issues: [], alert: null };
+const ui = { id: 0, offset: 0, metric: 'allocated', cloneOffset: 0, q: '', data: null, runID: null, status: null, request: 0, issueOffset: 0, busy: false, issues: [], alert: null };
 const colors = ['#315fbc', '#3f7ea1', '#548f88', '#6b79b4', '#4c7397', '#739aaf', '#568792', '#7e8fbb', '#397c9c', '#7c9e96'];
 function stateName(value) { return t(`state.${value}`); }
 function kindName(value) { return t(`kind.${value}`); }
@@ -24,7 +24,17 @@ function renderActivity(s) {
 function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }
 function bytes(n) { if (!Number.isFinite(n)) return '—'; if (n === 0) return '0 B'; const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']; const k = Math.min(Math.floor(Math.log10(Math.max(n, 1)) / 3), units.length - 1); return `${number(n / 1000 ** k, { maximumFractionDigits: k ? 2 : 0 })} ${units[k]}`; }
 function exact(n) { return `${number(n)} bytes`; }
-function value(n) { return n[ui.metric]; }
+function value(n) {
+ if (ui.metric === 'private' && n.kind !== 'dir' && n.privateMissing) return null;
+ return n[ui.metric];
+}
+function displayedSize(n) {
+ if (n.state === 'excluded') return '—';
+ const size = value(n);
+ if (n.kind === 'unknown' || !Number.isFinite(size)) return t('unmeasured');
+ if (ui.metric === 'private' && n.kind === 'dir' && n.privateMissing) return t('private.partial', { size: bytes(size) });
+ return bytes(size);
+}
 function renderError() {
  const e = ui.alert; $('alert').hidden = !e;
  $('alert').textContent = e ? [t(`error.${e.code}`), e.detail ? t('detail', { detail: e.detail }) : ''].filter(Boolean).join('\n') : '';
@@ -36,11 +46,11 @@ async function api(path, method = 'GET') {
  if (!r.ok) { const raw = await r.text(); let data; try { data = JSON.parse(raw); } catch { data = {}; } throw new RequestError(data.code || 'scan-failed', data.detail ?? raw); }
  return r.json();
 }
-async function navigate(id) { ui.id = id; ui.offset = 0; ui.q = ''; $('search').value = ''; await loadNode(); }
+async function navigate(id) { ui.id = id; ui.offset = 0; ui.cloneOffset = 0; ui.q = ''; $('search').value = ''; await loadNode(); }
 async function loadNode() {
  const seq = ++ui.request;
  try {
-  const params = new URLSearchParams({ id: ui.id, offset: ui.offset, metric: ui.metric, q: ui.q });
+  const params = new URLSearchParams({ id: ui.id, offset: ui.offset, metric: ui.metric, q: ui.q, cloneOffset: ui.cloneOffset });
   const data = await api(`node?${params}`);
   if (seq !== ui.request) return;
   if (ui.runID !== null && data.runID !== ui.runID) return;
@@ -50,7 +60,9 @@ async function loadNode() {
 function renderNode(data) {
  const n = data.node;
  $('folder-name').textContent = displayName(n);
- $('folder-size').textContent = n.kind === 'unknown' ? t('unmeasured') : n.state === 'excluded' ? stateName('excluded') : bytes(value(n));
+ $('folder-size').textContent = n.state === 'excluded' ? stateName('excluded') : displayedSize(n);
+ $('private-note').hidden = ui.metric !== 'private' || n.kind !== 'dir';
+ $('private-note').textContent = [t('private.folder'), n.privateMissing ? t('private.missing', { n: number(n.privateMissing) }) : ''].filter(Boolean).join(' ');
  $('copy').hidden = !n.path; $('copy').textContent = `${n.path}  ⧉`;
  $('up').hidden = n.id === 0;
  $('node-note').hidden = !(n.note || n.issues || n.state === 'cancelled');
@@ -63,10 +75,12 @@ function renderNode(data) {
   const tr = el('tr'); const name = el('td'); const button = el('button', 'row-button'); button.title = child.path;
   button.append(el('span', 'file-icon', child.kind === 'dir' ? '▰' : child.kind === 'link' ? '↗' : '▯'), el('span', 'row-name', displayName(child)), el('span', 'chevron', child.kind === 'dir' ? '›' : '·'));
   button.onclick = () => navigate(child.id); name.append(button);
-  const size = el('td', 'size', child.kind === 'unknown' ? t('unmeasured') : child.state === 'excluded' ? '—' : bytes(value(child))); size.title = exact(value(child));
+  const childSize = value(child);
+  const size = el('td', 'size', displayedSize(child));
+  if (child.state !== 'excluded' && child.kind !== 'unknown' && Number.isFinite(childSize)) size.title = exact(childSize);
   const shareTD = el('td'); const share = el('div', 'share'); const bar = el('span', 'bar'); const fill = el('i');
-  const percent = value(n) ? value(child) / value(n) * 100 : 0;
-  fill.style.width = `${Math.min(percent, 100)}%`; bar.append(fill); share.append(bar, el('span', '', `${number(percent, {minimumFractionDigits:1, maximumFractionDigits:1})}%`)); shareTD.append(share);
+  const percent = value(n) && Number.isFinite(childSize) ? childSize / value(n) * 100 : 0;
+  fill.style.width = `${Math.min(percent, 100)}%`; bar.append(fill); share.append(bar, el('span', '', Number.isFinite(childSize) ? `${number(percent, {minimumFractionDigits:1, maximumFractionDigits:1})}%` : '—')); shareTD.append(share);
   const state = el('td'); const label = child.state === 'done' ? kindName(child.kind) : stateName(child.state);
   const badge = el('span', `badge ${child.state}`, label); badge.title = noteText(child); state.append(badge);
   tr.append(name, size, shareTD, state); rows.append(tr);
@@ -75,11 +89,44 @@ function renderNode(data) {
  $('page-info').textContent = data.total ? t('page', { first: number(data.offset + 1), last: number(Math.min(data.offset + 100, data.total)), total: number(data.total) }) : t('items', { n: number(0) });
  $('prev').disabled = data.offset === 0; $('next').disabled = data.offset + 100 >= data.total;
  $('file-detail').hidden = n.kind === 'dir'; $('map').hidden = n.kind !== 'dir';
- if (n.kind !== 'dir') {
-  const dl = el('dl');
-  for (const [label, text] of [[t('kind'), kindName(n.kind)], [t('path'), n.path], [t('allocated'), n.kind === 'unknown' ? t('unmeasured') : `${bytes(n.allocated)} (${exact(n.allocated)})`], [t('logical'), n.kind === 'unknown' ? t('unmeasured') : `${bytes(n.logical)} (${exact(n.logical)})`], [t('state'), n.kind === 'unknown' ? kindName('unknown') : stateName(n.state)]]) dl.append(el('dt', '', label), el('dd', '', text));
-  $('file-detail').replaceChildren(dl);
- } else drawMap();
+ if (n.kind !== 'dir') renderFileDetail(n, data.clones);
+ else drawMap();
+}
+function renderFileDetail(n, clones) {
+ const rows = [
+  [t('kind'), kindName(n.kind)], [t('path'), n.path],
+  [t('allocated'), n.kind === 'unknown' ? t('unmeasured') : `${bytes(n.allocated)} (${exact(n.allocated)})`],
+  [t('logical'), n.kind === 'unknown' ? t('unmeasured') : `${bytes(n.logical)} (${exact(n.logical)})`],
+  [t('state'), n.kind === 'unknown' ? kindName('unknown') : stateName(n.state)]
+ ];
+ if (n.kind === 'file') {
+  rows.splice(4, 0,
+   [t('private'), n.privateMissing || !Number.isFinite(n.private) ? t('unmeasured') : `${bytes(n.private)} (${exact(n.private)})`],
+   [t('private.references'), n.cloneRefs ? number(n.cloneRefs) : t('unmeasured')]);
+ }
+ const dl = el('dl');
+ for (const [label, text] of rows) dl.append(el('dt', '', label), el('dd', '', text));
+ const detail = $('file-detail');
+ detail.replaceChildren(dl);
+ if (!clones) return;
+ detail.append(el('h3', 'clone-heading', t('private.locations', { n: number(clones.total) })));
+ for (const { id, path } of clones.locations) {
+  const button = el('button', 'path-button', path);
+  button.onclick = () => navigate(id);
+  detail.append(button);
+ }
+ const end = clones.offset + clones.locations.length;
+ if (clones.offset || end < clones.total) {
+  const paging = el('div', 'pagination');
+  const prev = el('button', '', t('prev'));
+  prev.disabled = clones.offset === 0;
+  prev.onclick = () => { ui.cloneOffset = Math.max(0, clones.offset - 100); loadNode(); };
+  const next = el('button', '', t('next'));
+  next.disabled = end >= clones.total;
+  next.onclick = () => { ui.cloneOffset = end; loadNode(); };
+  paging.append(prev, next);
+  detail.append(paging);
+ }
 }
 // Split a sorted set near half its weight. Each rectangle keeps the exact area ratio.
 function partition(items, x, y, w, h, output) {
@@ -96,7 +143,12 @@ function drawMap() {
  const map = $('map'); map.replaceChildren(); const data = ui.data;
  const items = data.top.filter(n => value(n) > 0).map((n, i) => ({ ...n, name: displayName(n), weight: value(n), color: colors[i % colors.length] }));
  if (data.remainder > 0) items.push({ id: -1, name: t('map.other', { n: number(Math.max(0, data.allChildren - 80)) }), weight: data.remainder, color: '#94a0b3' });
- if (!items.length) { map.append(el('div', 'empty', t(ui.status?.state === 'idle' ? 'map.empty' : 'map.unmeasured'))); return; }
+ if (!items.length) {
+  const message = ui.status?.state === 'idle' ? 'map.empty' : ui.metric === 'private' &&
+   data.allChildren && !data.node.privateMissing ? 'private.empty' : 'map.unmeasured';
+  map.append(el('div', 'empty', t(message)));
+  return;
+ }
  const rects = []; partition(items, 0, 0, map.clientWidth, map.clientHeight, rects);
  for (const { item, x, y, w, h } of rects) {
   const b = el('button', `tile${w < 125 || h < 85 ? ' small' : ''}${w < 45 || h < 36 ? ' tiny' : ''}`);
@@ -159,7 +211,7 @@ function renderStatus(s) {
 async function poll() {
  try {
   const previous = ui.status; const s = await api('status'); ui.status = s;
-  if (ui.runID !== s.runID) { ui.runID = s.runID; ui.id = 0; ui.offset = 0; ui.q = ''; ui.issueOffset = 0; ui.issues = []; $('search').value = ''; $('issues').replaceChildren(); }
+  if (ui.runID !== s.runID) { ui.runID = s.runID; ui.id = 0; ui.offset = 0; ui.cloneOffset = 0; ui.q = ''; ui.issueOffset = 0; ui.issues = []; $('search').value = ''; $('issues').replaceChildren(); }
   const active = s.state === 'running' || s.state === 'stopping';
   renderStatus(s);
   if (!previous || active || previous.state !== s.state || previous.runID !== s.runID) await loadNode();
