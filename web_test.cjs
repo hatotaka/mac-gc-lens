@@ -143,3 +143,23 @@ test('physical usage and snapshots stay visible independently of file coverage i
  assert.ok(!text(get('volume-accounting')).includes('undefined'));
  }
 });
+
+test('private size distinguishes unmeasured files from zero and links to clone locations', () => {
+ const { ui, get, renderNode } = setup({ languages: ['en'] });
+ ui.metric = 'private';
+ const root = { id: 0, kind: 'dir', private: 4096, privateMissing: 1 };
+ const known = { id: 1, kind: 'file', name: 'ordinary copy', private: 4096, allocated: 4096, logical: 4096 };
+ const cloned = { id: 2, kind: 'file', name: 'clone', private: 0, allocated: 4096, logical: 4096, cloneRefs: 2 };
+ const unknown = { id: 3, kind: 'file', name: 'unknown', private: 0, privateMissing: 1 };
+ const children = [known, cloned, unknown];
+ const data = { node: root, children, top: children, crumbs: [root], total: 3, allChildren: 3, offset: 0, remainder: 0 };
+ ui.data = data; renderNode(data);
+ assert.equal(get('folder-size').textContent, '4.1 KB (partial)');
+ assert.equal(get('map').children.length, 1);
+ assert.equal(get('rows').children[1].children[1].textContent, '0 B');
+ assert.equal(get('rows').children[2].children[1].textContent, 'Not measured');
+ renderNode({ ...data, node: cloned, crumbs: [root, cloned], children: [], top: [],
+   clones: { locations: [{ id: 4, path: '/example/clone <b>' }], total: 1, offset: 0 } });
+ assert.equal(get('file-detail').children[2].textContent, '/example/clone <b>');
+ assert.equal(typeof get('file-detail').children[2].onclick, 'function');
+});

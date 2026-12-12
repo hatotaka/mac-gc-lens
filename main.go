@@ -175,6 +175,8 @@ type app struct {
 	mu                      sync.Mutex
 	token, host             string
 	nodes                   []Node
+	cloneGroups             map[cloneKey][]uint32
+	cloneByNode             map[uint32]cloneKey
 	report                  DiskReport
 	state, message, current string
 	messageCode             string
@@ -194,6 +196,8 @@ type app struct {
 func newApp() *app { a := &app{state: "idle"}; a.reset(); return a }
 func (a *app) reset() {
 	a.nodes = []Node{{ID: 0, Name: "Internal SSDs", Kind: "dir", State: "done"}}
+	a.cloneGroups = make(map[cloneKey][]uint32)
+	a.cloneByNode = make(map[uint32]cloneKey)
 	a.report = DiskReport{Targets: []Target{}, Containers: []Container{}, Notices: []Notice{}}
 	a.count = 0
 	a.bytes = 0
@@ -247,26 +251,33 @@ func (a *app) apply(e Event) error {
 			return fmt.Errorf("invalid node event")
 		}
 		n := *e.Node
-		var da, dl, di int64
+		var da, dl, dp, dm, di int64
 		if e.Type == "add" {
 			if int(n.ID) != len(a.nodes) || n.Parent >= n.ID {
 				return fmt.Errorf("invalid node ID")
 			}
 			a.nodes = append(a.nodes, n)
 			a.nodes[n.Parent].Children = append(a.nodes[n.Parent].Children, n.ID)
-			da, dl, di = n.Allocated, n.Logical, n.Issues
+			if e.Clone != nil {
+				a.cloneGroups[*e.Clone] = append(a.cloneGroups[*e.Clone], n.ID)
+				a.cloneByNode[n.ID] = *e.Clone
+			}
+			da, dl, dp, dm, di = n.Allocated, n.Logical, n.PrivateBytes, n.PrivateMissing, n.Issues
 		} else {
 			if n.ID == 0 || int(n.ID) >= len(a.nodes) {
 				return fmt.Errorf("invalid update ID")
 			}
 			old := a.nodes[n.ID]
-			da, dl, di = n.Allocated-old.Allocated, n.Logical-old.Logical, n.Issues-old.Issues
+			da, dl, dp, dm, di = n.Allocated-old.Allocated, n.Logical-old.Logical,
+				n.PrivateBytes-old.PrivateBytes, n.PrivateMissing-old.PrivateMissing, n.Issues-old.Issues
 			n.Children = old.Children
 			a.nodes[n.ID] = n
 		}
 		for p := n.Parent; ; {
 			a.nodes[p].Allocated += da
 			a.nodes[p].Logical += dl
+			a.nodes[p].PrivateBytes += dp
+			a.nodes[p].PrivateMissing += dm
 			a.nodes[p].Issues += di
 			if p == 0 {
 				break
@@ -518,10 +529,18 @@ func (a *app) node(w http.ResponseWriter, q url.Values) {
 	n.Path = a.path(id)
 	metric := q.Get("metric")
 	size := func(id uint32) int64 {
-		if metric == "logical" {
+		switch metric {
+		case "logical":
 			return a.nodes[id].Logical
+		case "private":
+			n := a.nodes[id]
+			if n.Kind != "dir" && n.PrivateMissing > 0 {
+				return -1
+			}
+			return n.PrivateBytes
+		default:
+			return a.nodes[id].Allocated
 		}
-		return a.nodes[id].Allocated
 	}
 	ids := append([]uint32{}, n.Children...)
 	sort.Slice(ids, func(i, j int) bool {
@@ -541,7 +560,7 @@ func (a *app) node(w http.ResponseWriter, q url.Values) {
 		if i < 80 {
 			top = append(top, a.nodes[c])
 		} else {
-			remainder += size(c)
+			remainder += max(0, size(c))
 		}
 	}
 	search := strings.ToLower(q.Get("q"))
@@ -572,7 +591,41 @@ func (a *app) node(w http.ResponseWriter, q url.Values) {
 	for i, j := 0, len(crumbs)-1; i < j; i, j = i+1, j-1 {
 		crumbs[i], crumbs[j] = crumbs[j], crumbs[i]
 	}
-	writeJSON(w, map[string]any{"node": n, "children": children, "total": len(filtered), "allChildren": len(ids), "offset": offset, "top": top, "remainder": remainder, "crumbs": crumbs, "runID": a.runID})
+	writeJSON(w, map[string]any{"node": n, "children": children, "total": len(filtered), "allChildren": len(ids), "offset": offset, "top": top, "remainder": remainder, "crumbs": crumbs, "runID": a.runID, "clones": a.clonePage(id, q)})
+}
+
+type cloneLocation struct {
+	ID   uint32 `json:"id"`
+	Path string `json:"path"`
+}
+
+type clonePage struct {
+	Locations []cloneLocation `json:"locations"`
+	Total     int             `json:"total"`
+	Offset    int             `json:"offset"`
+}
+
+// clonePage is called with the app lock held. Group members are added in node ID order.
+func (a *app) clonePage(id uint32, q url.Values) *clonePage {
+	key, ok := a.cloneByNode[id]
+	if !ok {
+		return nil
+	}
+	group := a.cloneGroups[key]
+	total := len(group) - 1 // The selected file is not a destination.
+	offset := boundedInt(q.Get("cloneOffset"), 0, 0, total)
+	end := min(offset+100, total)
+	page := &clonePage{Locations: make([]cloneLocation, 0, end-offset), Total: total, Offset: offset}
+	selected := sort.Search(len(group), func(i int) bool { return group[i] >= id })
+	for i := offset; i < end; i++ {
+		index := i
+		if i >= selected {
+			index++
+		}
+		peer := group[index]
+		page.Locations = append(page.Locations, cloneLocation{ID: peer, Path: a.path(peer)})
+	}
+	return page
 }
 
 func init() { log.SetFlags(0) }

@@ -20,3 +20,6 @@
 .accounting th:nth-child(4) { width: 14%; }
 .accounting td { vertical-align: top; overflow-wrap: anywhere; }
 .accounting .muted { line-height: 1.6; }
+
+.clone-heading { margin: 1rem 0 .5rem; }
+.file-detail > .path-button { display: block; max-width: 100%; }
