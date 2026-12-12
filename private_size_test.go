@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"syscall"
 	"testing"
 )
 
@@ -66,8 +68,41 @@ func TestPrivateSizeScanAndCloneLocations(t *testing.T) {
 		t.Fatalf("allocated size should include cloned blocks: %+v", allocated.Children)
 	}
 	detail := get(allocated.Children[0].ID, "private")
-	if detail.Node.PrivateMissing != 0 || detail.Node.PrivateBytes != 0 || detail.Node.CloneRefs != 2 ||
-		detail.Clones == nil || detail.Clones.Total != 1 || detail.Clones.Locations[0].Path != copyPath {
-		t.Fatalf("unexpected clone detail: %+v, %+v", detail.Node, detail.Clones)
+	if detail.Node.PrivateMissing != 0 || detail.Node.PrivateBytes != 0 {
+		t.Fatalf("unexpected private size for shared data: %+v", detail.Node)
+	}
+	switch detail.Node.CloneRefs {
+	case 0:
+		if detail.Clones != nil {
+			t.Fatal("clone locations should be unavailable without the reference-count attribute")
+		}
+	case 2:
+		if detail.Clones == nil || detail.Clones.Total != 1 || detail.Clones.Locations[0].Path != copyPath {
+			t.Fatalf("unexpected clone locations: %+v", detail.Clones)
+		}
+	default:
+		t.Fatalf("unexpected APFS clone reference count: %d", detail.Node.CloneRefs)
+	}
+}
+
+func TestPrivateSizeWithoutCloneReferenceCount(t *testing.T) {
+	var reader fileAttributeReader
+	var masks []uint32
+	query := func(_ uintptr, _ string, _ uint64, mask uint32) (fileAttributes, syscall.Errno) {
+		masks = append(masks, mask)
+		if mask&attrCloneRefCount != 0 {
+			return fileAttributes{}, syscall.EINVAL
+		}
+		return fileAttributes{privateKnown: true, privateBytes: 4096, cloneID: 123}, 0
+	}
+	for _, name := range []string{"one", "two"} {
+		attrs := reader.read(0, name, 42, query)
+		if !attrs.privateKnown || attrs.privateBytes != 4096 || attrs.cloneRefs != 0 {
+			t.Fatalf("unexpected attributes without reference count: %+v", attrs)
+		}
+	}
+	base := uint32(attrPrivateSize | attrCloneID)
+	if !slices.Equal(masks, []uint32{base | attrCloneRefCount, base, base}) {
+		t.Fatalf("incorrect attribute masks: %#v", masks)
 	}
 }

@@ -26,10 +26,31 @@ type fileAttributes struct {
 	cloneRefs    uint32
 }
 
-func readFileAttributes(dirFD uintptr, name string, inode uint64) fileAttributes {
+type fileAttributeReader struct {
+	baseOnly bool
+}
+
+func (r *fileAttributeReader) read(dirFD uintptr, name string, inode uint64,
+	query func(uintptr, string, uint64, uint32) (fileAttributes, syscall.Errno)) fileAttributes {
+	mask := uint32(attrPrivateSize | attrCloneID)
+	if r.baseOnly {
+		attrs, _ := query(dirFD, name, inode, mask)
+		return attrs
+	}
+	attrs, errno := query(dirFD, name, inode, mask|attrCloneRefCount)
+	if errno == syscall.EINVAL {
+		// Kernels without the reference-count attribute reject the entire
+		// request. Once the smaller mask works, reuse it for the scan.
+		attrs, errno = query(dirFD, name, inode, mask)
+		r.baseOnly = errno == 0
+	}
+	return attrs
+}
+
+func queryFileAttributes(dirFD uintptr, name string, inode uint64, mask uint32) (fileAttributes, syscall.Errno) {
 	path, err := syscall.BytePtrFromString(name)
 	if err != nil {
-		return fileAttributes{}
+		return fileAttributes{}, syscall.EINVAL
 	}
 	request := struct {
 		bitmapCount uint16
@@ -37,15 +58,15 @@ func readFileAttributes(dirFD uintptr, name string, inode uint64) fileAttributes
 		group       [5]uint32
 	}{
 		bitmapCount: 5,
-		group:       [5]uint32{attrReturned | attrFileID, 0, 0, 0, attrPrivateSize | attrCloneID | attrCloneRefCount},
+		group:       [5]uint32{attrReturned | attrFileID, 0, 0, 0, mask},
 	}
 	var buffer [52]byte
 	_, _, errno := syscall.Syscall6(sysGetattrlistat, dirFD, uintptr(unsafe.Pointer(path)),
 		uintptr(unsafe.Pointer(&request)), uintptr(unsafe.Pointer(&buffer)), uintptr(len(buffer)), attrExtendedNoFollow)
 	if errno != 0 {
-		return fileAttributes{}
+		return fileAttributes{}, errno
 	}
-	return decodeFileAttributes(buffer[:], inode)
+	return decodeFileAttributes(buffer[:], inode), 0
 }
 
 func decodeFileAttributes(buffer []byte, inode uint64) fileAttributes {

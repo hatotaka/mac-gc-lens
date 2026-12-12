@@ -49,16 +49,17 @@ type inode struct {
 	ino uint64
 }
 type scanner struct {
-	ctx       context.Context
-	emit      func(Event) error
-	mounts    map[string]bool
-	seen      map[inode]bool
-	next      uint32
-	count     uint64
-	bytes     int64
-	observer  *scanObserver
-	failure   error
-	volumeIDs map[string]uint32
+	ctx        context.Context
+	emit       func(Event) error
+	mounts     map[string]bool
+	seen       map[inode]bool
+	next       uint32
+	count      uint64
+	bytes      int64
+	observer   *scanObserver
+	failure    error
+	volumeIDs  map[string]uint32
+	attributes fileAttributeReader
 }
 
 func newScanner(ctx context.Context, mounts map[string]bool, emit func(Event) error, observer *scanObserver) *scanner {
@@ -145,7 +146,7 @@ func (s *scanner) walk(parent uint32, dir *os.Root, dirFD uintptr, name, path st
 	}
 	if info.Mode().IsRegular() && !volume {
 		s.observer.begin("private-attributes", path)
-		attrs := readFileAttributes(dirFD, name, st.Ino)
+		attrs := s.attributes.read(dirFD, name, st.Ino, queryFileAttributes)
 		s.observer.end()
 		n.CloneRefs = attrs.cloneRefs
 		if st.Nlink <= 1 {
